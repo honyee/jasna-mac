@@ -42,6 +42,15 @@ OPEN_SOURCE_WEIGHTS = (
     "rfdetr-v6-large.pt",
 )
 
+LICENSE_FILES = (
+    "LICENSE",
+    "NOTICE",
+    "LICENSING.md",
+    "RELEASE_SOURCES.md",
+)
+
+_DIST_INFO_LICENSE_PREFIXES = ("license", "licence", "copying", "notice", "patent", "authors")
+
 # Dev/build-only packages in .venv/site-packages that are not required at runtime.
 EXCLUDED_SITE_PACKAGE_PREFIXES = (
     "__editable__.jasna",
@@ -800,6 +809,66 @@ def _copy_app_sources_and_weights(repo_root: Path, dest_app_dir: Path) -> None:
         shutil.copy2(src, dest_weights / filename)
 
 
+def _copy_license_files(repo_root: Path, resources_dir: Path, site_packages_dir: Path) -> int:
+    """Ship AGPL-3.0 LICENSE, NOTICE, top-level licensing docs, and bundled Python package licenses."""
+    dest_app_dir = resources_dir / "app"
+    for name in LICENSE_FILES:
+        src = repo_root / name
+        if not src.is_file():
+            raise FileNotFoundError(f"Required license/notice file missing: {src}")
+        shutil.copy2(src, dest_app_dir / name)
+    for name in ("LICENSE", "NOTICE"):
+        shutil.copy2(repo_root / name, resources_dir / name)
+
+    # Collect license & notice texts from bundled *.dist-info directories into
+    # Contents/Resources/app/licenses/python-packages/ (as referenced by NOTICE).
+    py_licenses_root = dest_app_dir / "licenses" / "python-packages"
+    py_licenses_root.mkdir(parents=True, exist_ok=True)
+    collected = 0
+    for dist_info in sorted(site_packages_dir.glob("*.dist-info")):
+        if not dist_info.is_dir():
+            continue
+        pkg_out = py_licenses_root / dist_info.name.removesuffix(".dist-info")
+        for item in sorted(dist_info.iterdir()):
+            lower = item.name.lower()
+            if item.is_file() and lower.startswith(_DIST_INFO_LICENSE_PREFIXES):
+                pkg_out.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, pkg_out / item.name)
+                collected += 1
+            elif item.is_dir() and lower == "licenses":
+                for nested in sorted(item.rglob("*")):
+                    if nested.is_file():
+                        rel = nested.relative_to(item)
+                        target = pkg_out / "licenses" / rel
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(nested, target)
+                        collected += 1
+    return collected
+
+
+def _audit_bundle_licenses(app_path: Path) -> None:
+    """Fail the build if AGPL-3.0 LICENSE, NOTICE, or referenced notice files are missing."""
+    resources = app_path / "Contents" / "Resources"
+    required = [
+        resources / "LICENSE",
+        resources / "NOTICE",
+        resources / "app" / "LICENSE",
+        resources / "app" / "NOTICE",
+        resources / "app" / "LICENSING.md",
+        resources / "app" / "RELEASE_SOURCES.md",
+        resources / "app" / "assets" / "THIRD_PARTY_LICENSES.md",
+        resources / "app" / "assets" / "THIRD_PARTY_MODELS.md",
+        resources / "app" / "assets" / "licenses" / "LTX-2.x-Community-License.txt",
+        resources / "app" / "jasna" / "ltx" / "native" / "sage_attention" / "NOTICE",
+    ]
+    missing = [str(p.relative_to(app_path)) for p in required if not p.is_file() or p.stat().st_size == 0]
+    if missing:
+        raise RuntimeError(f"License audit FAILED — missing or empty files in bundle: {', '.join(missing)}")
+    py_licenses = list((resources / "app" / "licenses" / "python-packages").rglob("*"))
+    if not any(p.is_file() for p in py_licenses):
+        raise RuntimeError("License audit FAILED — no Python package license files collected.")
+
+
 def _compile_standalone_launcher(out_bin: Path, bundled_py_dylib: Path) -> None:
     """Compile ARM64 Mach-O launcher linked against the bundled Python.framework."""
     include_dir = sysconfig.get_config_var("INCLUDEPY")
@@ -884,6 +953,10 @@ def _create_dmg(app_path: Path, dmg_path: Path, version: str) -> Path:
         # Use ditto to preserve symlinks, permissions, and code signatures cleanly.
         _run(["ditto", str(app_path), str(stage / app_path.name)])
         (stage / "Applications").symlink_to("/Applications")
+        for name in ("LICENSE", "NOTICE"):
+            src = app_path / "Contents" / "Resources" / name
+            if src.is_file():
+                shutil.copy2(src, stage / name)
 
         # Set custom volume icon if SetFile is available (Xcode CLT).
         icns = app_path / "Contents" / "Resources" / "AppIcon.icns"
@@ -961,15 +1034,18 @@ def build_standalone_app(repo_root: Path, output_app: Path) -> Path:
     bundled_dylibs = _relocate_macho_deps(seed_targets, frameworks_dir)
     print(f"  bundled and relocated {bundled_dylibs} dylibs.")
 
-    print("[5/7] Copying pruned runtime site-packages, jasna source, assets, and open-source weights...")
+    print("[5/7] Copying pruned runtime site-packages, jasna source, assets, licenses, and open-source weights...")
     _copy_site_packages(venv_site, resources_dir / "site-packages")
     _copy_app_sources_and_weights(repo_root, resources_dir / "app")
+    py_license_count = _copy_license_files(repo_root, resources_dir, resources_dir / "site-packages")
+    print(f"  bundled AGPL LICENSE/NOTICE + {py_license_count} Python package license files.")
 
     print("[6/7] Compiling standalone ARM64 launcher...")
     _compile_standalone_launcher(macos_dir / "Jasna", py_dylib_dst)
 
-    print("[7/7] Auditing bundle portability and ad-hoc signing...")
+    print("[7/7] Auditing bundle portability, licenses, and ad-hoc signing...")
     _audit_bundle_macho(output_app)
+    _audit_bundle_licenses(output_app)
     _codesign_bundle(output_app)
     return output_app
 

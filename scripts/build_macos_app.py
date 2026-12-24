@@ -335,6 +335,10 @@ def build_app(project_root: Path, output_app: Path) -> Path:
     _write_info_plist(output_app / "Contents" / "Info.plist", __version__)
     (output_app / "Contents" / "PkgInfo").write_text("APPL????", encoding="ascii")
     _build_icns(logo_png, resources_dir / "AppIcon.icns")
+    for name in ("LICENSE", "NOTICE"):
+        src = project_root / name
+        if src.is_file():
+            shutil.copy2(src, resources_dir / name)
     _compile_launcher(project_root, macos_dir / "Jasna")
 
     # Ad-hoc local signature so macOS Gatekeeper & LaunchServices run it cleanly.
