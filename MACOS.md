@@ -53,7 +53,7 @@ pip install -e ".[mac,dev]"
 | Pass 2 (`encode`) | **12.39 s** | `VideoEncoder` (FP16 + FP32 tail, contiguous NCDHW) |
 | Pass 3 (`denoise`) | **66.99 s** | 2-step Euler (`~33.5 s/step`), **48/48 blocks resident**, +34.3 s one-time load & 480-layer LoRA merge |
 | Pass 4 (`compose`) | **14.68 s** | Pure-PyTorch `ConvVideoDecoder` + composite + 10-bit HEVC encode |
-| **Total per window** | **94.06 s** | 0 temporal flicker spikes, 39.49 dB background PSNR, 27.68 dB shared-ROI parity vs `kukkiri-mac` MLX `quality` |
+| **Total per window** | **94.06 s** | 0 temporal flicker spikes, 39.49 dB background PSNR (outside masked ROI) |
 
 ### Legacy 1-Step DiffVAE Trial (`distilled1`, 121f single window)
 
